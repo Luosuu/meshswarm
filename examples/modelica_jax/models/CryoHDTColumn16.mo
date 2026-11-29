@@ -13,7 +13,7 @@ model CryoHDTColumn16
   Real x_H2[N](start = x_H2_init, each fixed = true);
   Real x_HD[N](start = x_HD_init, each fixed = true);
   Real x_T2[N];
-  Real T_stage[N](each start = 11.5);
+  Real T_stage[N](each start = 22.0);
   Real P_stage[N];
   Real Psat_H2[N];
   Real Psat_HD[N];
@@ -41,9 +41,13 @@ equation
   for i in 1:N loop
     x_T2[i] = 1.0 - x_H2[i] - x_HD[i];
     P_stage[i] = P_top + (i - 1) * dp_tray;
-    Psat_H2[i] = exp(9.45 - 106.0 / (T_stage[i] + 1.8));
-    Psat_HD[i] = exp(9.62 - 129.0 / (T_stage[i] + 1.8));
-    Psat_T2[i] = exp(9.85 - 156.0 / (T_stage[i] + 1.8));
+    // Primary-source liquid hydrogen isotopologue vapor-pressure correlations (P in bar, T in K):
+    //   n-H2: NIST Chemistry WebBook (van Itterbeek et al., 1964) -> 1-atm NBP 20.37 K
+    //   HD:   Woolley, Scott & Brickwedde (1948), NBS RP1932 (mmHg -> bar) -> 1-atm NBP 22.13 K
+    //   T2:   Grilly (1951), J. Am. Chem. Soc. 73, 843 (mmHg -> bar) -> 1-atm NBP 25.04 K
+    Psat_H2[i] = 10.0 ^ (3.54314 - 99.395 / (T_stage[i] + 7.726));
+    Psat_HD[i] = (1.01325 / 760.0) * 10.0 ^ (5.04964 - 55.2495 / T_stage[i] + 0.01479 * T_stage[i]);
+    Psat_T2[i] = (1.01325 / 760.0) * 10.0 ^ (6.0334 - 78.925 / T_stage[i] + 2.0e-4 * (T_stage[i] - 25.0) ^ 2);
 
     0 = x_H2[i] * Psat_H2[i] + x_HD[i] * Psat_HD[i] + x_T2[i] * Psat_T2[i] - P_stage[i];
 

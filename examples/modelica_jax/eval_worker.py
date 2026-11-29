@@ -1,4 +1,11 @@
-"""Subprocess worker evaluating a candidate `solver_jax.py` against all four gates."""
+"""Subprocess worker executing a candidate `solver_jax.py` on public inputs ONLY.
+
+Security / isolation invariant:
+  - Receives ZERO OpenModelica (`gold`) reference values or grading thresholds.
+  - Evaluates the candidate solver and writes raw numerical outputs (final observables,
+    optional full trajectory, ensemble conservation tail, adjoint/FD/probe Jacobians,
+    and timings) to `result_path` for verification in the trusted parent process (`grader.py`).
+"""
 
 from __future__ import annotations
 
@@ -20,62 +27,75 @@ import numpy as np  # noqa: E402
 jax.config.update("jax_enable_x64", True)
 
 
+def _emit(result_path: Path | None, obj: dict) -> None:
+    text = json.dumps(obj)
+    if result_path is not None:
+        result_path.write_text(text, encoding="utf-8")
+        print(json.dumps({"ok": bool(obj.get("ok")), "stage": obj.get("stage", "done")}))
+    else:
+        print(text)
+
+
 def main() -> None:
     payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    result_path = Path(payload["result_path"]) if payload.get("result_path") else None
     cand_path = Path(payload["candidate"]).resolve()
+
     spec = importlib.util.spec_from_file_location("candidate_solver", cand_path)
     if spec is None or spec.loader is None:
-        print(json.dumps({"ok": False, "stage": "compile", "reason": "could not load solver_jax.py"}))
+        _emit(result_path, {"ok": False, "stage": "compile", "reason": "could not load solver_jax.py"})
         return
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
     for fn in ("forward_ensemble", "differentiable_closure"):
         if not hasattr(mod, fn):
-            print(json.dumps({"ok": False, "stage": "compile", "reason": f"missing `{fn}` in solver_jax.py"}))
+            _emit(result_path, {"ok": False, "stage": "compile", "reason": f"missing `{fn}` in solver_jax.py"})
             return
 
     y0_default = np.array(payload["y0_default"], dtype=np.float64)
     p_test = np.array(payload["test_cases"], dtype=np.float64)
-    gold = np.array(payload["gold"], dtype=np.float64)
-    obs_names = payload["obs_names"]
-    param_names = payload["param_names"]
+    n_obs = int(payload["n_obs"])
     n_test = len(p_test)
     y0_test = np.tile(y0_default, (n_test, 1))
 
-    # Gate 1 & Gate 2: Compile & held-out trajectory parity against OpenModelica
+    # Gate 1: Forward evaluation on held-out parameter cases
     obs_got = np.asarray(mod.forward_ensemble(y0_test, p_test))
-    if obs_got.shape != gold.shape:
-        print(json.dumps({
+    expected_shape = (n_test, n_obs)
+    if obs_got.shape != expected_shape:
+        _emit(result_path, {
             "ok": False, "stage": "compile",
-            "reason": f"forward_ensemble returned shape {obs_got.shape}, expected {gold.shape}",
-        }))
+            "reason": f"forward_ensemble returned shape {obs_got.shape}, expected {expected_shape}",
+        })
         return
     if obs_got.dtype != np.float64:
-        print(json.dumps({
+        _emit(result_path, {
             "ok": False, "stage": "compile",
             "reason": f"forward_ensemble returned dtype {obs_got.dtype}, expected float64",
-        }))
+        })
         return
     if not np.all(np.isfinite(obs_got)):
-        print(json.dumps({"ok": False, "stage": "compile", "reason": "forward_ensemble produced NaN or Inf"}))
+        _emit(result_path, {"ok": False, "stage": "compile", "reason": "forward_ensemble produced NaN or Inf"})
         return
 
-    denom = np.maximum(np.abs(gold), payload["traj_atol"])
-    rel_mat = np.abs(obs_got - gold) / denom
-    worst_idx = np.unravel_index(int(np.argmax(rel_mat)), rel_mat.shape)
-    max_traj_err = float(rel_mat[worst_idx])
-    if max_traj_err > payload["traj_rtol"]:
-        ci, oi = int(worst_idx[0]), int(worst_idx[1])
-        print(json.dumps({
-            "ok": False,
-            "stage": "traj_gold",
-            "reason": (f"held-out case {ci} `{obs_names[oi]}` got {obs_got[ci, oi]:.6g} vs "
-                       f"OpenModelica {gold[ci, oi]:.6g} (rel err {max_traj_err:.3e} > {payload['traj_rtol']:.1e})"),
-        }))
-        return
+    # Optional full-trajectory evaluation across [0, t_end]
+    obs_traj_list = None
+    t_grid = payload.get("t_grid")
+    if t_grid and hasattr(mod, "forward_trajectory"):
+        t_eval = np.array(t_grid, dtype=np.float64)
+        traj_arr = np.asarray(mod.forward_trajectory(y0_test, p_test, t_eval))
+        if traj_arr.dtype != np.float64:
+            _emit(result_path, {
+                "ok": False, "stage": "compile",
+                "reason": f"forward_trajectory returned dtype {traj_arr.dtype}, expected float64",
+            })
+            return
+        if not np.all(np.isfinite(traj_arr)):
+            _emit(result_path, {"ok": False, "stage": "compile", "reason": "forward_trajectory produced NaN or Inf"})
+            return
+        obs_traj_list = traj_arr.tolist()
 
-    # Gate 3: 1,000-trajectory GPU ensemble conservation + warm timing
+    # Ensemble evaluation (raw last-3 species observables returned to parent for conservation audit)
     n_ens = int(payload["n_ensemble"])
     rng = np.random.default_rng(20261123)
     lo = np.array(payload["bounds_lo"], dtype=np.float64)
@@ -86,32 +106,8 @@ def main() -> None:
     out_cold = mod.forward_ensemble(y0_ens, p_ens)
     jax.block_until_ready(out_cold)
     ens_np = np.asarray(out_cold)
-    if not np.all(np.isfinite(ens_np)):
-        print(json.dumps({"ok": False, "stage": "conservation", "reason": "1,000-ensemble produced NaN or Inf"}))
-        return
-
-    ckind = payload["conservation_kind"]
-    if ckind == "sum_last3":
-        init_tot = float(np.sum(y0_default[-3:]))
-        got_tot = np.sum(ens_np[:, -3:], axis=1)
-        cons_err = float(np.max(np.abs(got_tot - init_tot) / init_tot))
-    elif ckind == "hdt_column16":
-        m_hold = np.array(payload["stage_holdups"], dtype=np.float64)
-        xh2_0 = y0_default[:16]
-        xhd_0 = y0_default[16:]
-        xt2_0 = 1.0 - xh2_0 - xhd_0
-        want_tots = np.array([np.sum(m_hold * xh2_0), np.sum(m_hold * xhd_0), np.sum(m_hold * xt2_0)])
-        got_tots = ens_np[:, -3:]
-        cons_err = float(np.max(np.abs(got_tots - want_tots[None, :]) / want_tots[None, :]))
-    else:
-        raise ValueError(f"unknown conservation_kind {ckind}")
-
-    if cons_err >= 1.0e-11:
-        print(json.dumps({
-            "ok": False,
-            "stage": "conservation",
-            "reason": f"molar conservation drift {cons_err:.3e} >= 1e-11 across {n_ens} trajectories",
-        }))
+    if ens_np.shape != (n_ens, n_obs) or not np.all(np.isfinite(ens_np)):
+        _emit(result_path, {"ok": False, "stage": "conservation", "reason": "1,000-ensemble produced invalid shape or NaN/Inf"})
         return
 
     fwd_times = []
@@ -122,21 +118,19 @@ def main() -> None:
         fwd_times.append(time.perf_counter() - t0)
     t_fwd_med = float(statistics.median(fwd_times))
 
-    # Gate 4: Reverse-mode sensitivity checks (JVP-VJP < 1e-10, closure FD < 5e-5, fresh FD < 1.5e-2)
+    # Differentiable closure & sensitivity arrays (all verified against thresholds & omc in trusted parent)
     cl = mod.differentiable_closure(y0_test, p_test)
     p_test_j = jnp.asarray(p_test, dtype=jnp.float64)
     obs_cl = np.asarray(cl(p_test_j))
-    cl_consistency = float(np.max(np.abs(obs_cl - obs_got) / denom))
-    if not np.all(np.isfinite(obs_cl)) or cl_consistency > 1.0e-5:
-        print(json.dumps({
-            "ok": False,
-            "stage": "adjoint",
-            "reason": f"differentiable_closure output differs from forward_ensemble (rel diff {cl_consistency:.3e})",
-        }))
+    if obs_cl.shape != expected_shape or not np.all(np.isfinite(obs_cl)):
+        _emit(result_path, {"ok": False, "stage": "adjoint", "reason": "differentiable_closure returned invalid shape or NaN/Inf"})
         return
 
-    obs_scale = jnp.asarray(np.maximum(np.mean(np.abs(gold), axis=0), 1.0e-3), dtype=jnp.float64)
-    weights = jnp.linspace(1.1, 2.3, gold.shape[1], dtype=jnp.float64)
+    # Normalize scalar test objective using candidate outputs alone (zero gold information in worker)
+    obs_scale_np = np.maximum(np.mean(np.abs(obs_got), axis=0), 1.0e-3)
+    obs_scale = jnp.asarray(obs_scale_np, dtype=jnp.float64)
+    weights = jnp.linspace(1.1, 2.3, n_obs, dtype=jnp.float64)
+    weights_np = np.asarray(weights)
 
     def row_obj_fn(p_mat):
         pred = cl(p_mat) / obs_scale[None, :]
@@ -149,7 +143,7 @@ def main() -> None:
     row_obj_jit = jax.jit(row_obj_fn)
     ad_grad = np.asarray(grad_jit(p_test_j))
     if not np.all(np.isfinite(ad_grad)):
-        print(json.dumps({"ok": False, "stage": "adjoint", "reason": "jax.grad returned NaN or Inf"}))
+        _emit(result_path, {"ok": False, "stage": "adjoint", "reason": "jax.grad returned NaN or Inf"})
         return
 
     jvp_grad = np.zeros_like(ad_grad)
@@ -160,8 +154,6 @@ def main() -> None:
         jvp_grad[:, j] = np.asarray(jvp_fn(p_test_j, jnp.asarray(tang)))
 
     p_scales = np.maximum(np.abs(p_test), 0.1)
-    obs_scale_np = np.asarray(obs_scale)
-    weights_np = np.asarray(weights)
     cl_fd = np.zeros_like(ad_grad)
     h_cl_mat = 1.0e-5 * p_scales
     for j in range(p_test.shape[1]):
@@ -190,37 +182,16 @@ def main() -> None:
     half = len(plus_rows)
     fresh_fd = ((row_losses[:half] - row_losses[half:]) / (2.0 * np.array(h_fr_list))).reshape(ad_grad.shape)
 
-    grad_floor = np.maximum(np.max(np.abs(fresh_fd), axis=0, keepdims=True) * 5.0e-3, 1.0e-5)
-    rel_jvp_err = float(np.max(np.abs(ad_grad - jvp_grad) / np.maximum(np.abs(jvp_grad), grad_floor)))
-    rel_cl_err = float(np.max(np.abs(ad_grad - cl_fd) / np.maximum(np.abs(cl_fd), grad_floor)))
-    rel_fresh_err = float(np.max(np.abs(ad_grad - fresh_fd) / np.maximum(np.abs(fresh_fd), grad_floor)))
-
-    if rel_jvp_err >= 1.0e-10:
-        print(json.dumps({
-            "ok": False,
-            "stage": "adjoint",
-            "reason": f"reverse-mode VJP vs forward-mode JVP rel error {rel_jvp_err:.3e} >= 1e-10",
-        }))
-        return
-    if rel_cl_err >= 5.0e-5:
-        print(json.dumps({
-            "ok": False,
-            "stage": "adjoint",
-            "reason": f"reverse-mode grad vs closure FD rel error {rel_cl_err:.3e} >= 5e-5",
-        }))
-        return
-    if rel_fresh_err >= 1.5e-2:
-        wi, wj = np.unravel_index(
-            int(np.argmax(np.abs(ad_grad - fresh_fd) / np.maximum(np.abs(fresh_fd), grad_floor))),
-            ad_grad.shape,
-        )
-        print(json.dumps({
-            "ok": False,
-            "stage": "adjoint",
-            "reason": (f"reverse-mode grad vs fresh forward FD rel error {rel_fresh_err:.3e} >= 1.5e-2 "
-                       f"(case {int(wi)} param `{param_names[int(wj)]}`: AD={ad_grad[wi, wj]:.5g}, FD={fresh_fd[wi, wj]:.5g})"),
-        }))
-        return
+    # Full reverse-mode observable-by-parameter Jacobian on probe cases for direct omc FD comparison
+    probe_indices = [int(i) for i in payload.get("probe_indices", []) if 0 <= int(i) < n_test]
+    ad_probe_jac = None
+    if probe_indices:
+        y0_pr = np.tile(y0_default, (len(probe_indices), 1))
+        p_pr = p_test[probe_indices]
+        cl_pr = mod.differentiable_closure(y0_pr, p_pr)
+        p_pr_j = jnp.asarray(p_pr, dtype=jnp.float64)
+        jac_o_k_j = np.asarray(jax.jit(jax.jacrev(lambda pm: jnp.sum(cl_pr(pm), axis=0)))(p_pr_j))
+        ad_probe_jac = np.transpose(jac_o_k_j, (1, 0, 2)).tolist()
 
     # Benchmark 64-trajectory reverse-mode gradient pass
     n_g = min(64, n_ens)
@@ -243,17 +214,22 @@ def main() -> None:
         grad_times.append(time.perf_counter() - t0)
     t_grad_med = float(statistics.median(grad_times))
 
-    print(json.dumps({
+    _emit(result_path, {
         "ok": True,
         "device": jax.devices()[0].platform,
-        "max_traj_err": max_traj_err,
-        "cons_err": cons_err,
-        "rel_cl_err": rel_cl_err,
-        "rel_fresh_err": rel_fresh_err,
+        "obs_test": obs_got.tolist(),
+        "obs_traj": obs_traj_list,
+        "obs_ens_tail3": ens_np[:, -3:].tolist(),
+        "obs_cl": obs_cl.tolist(),
+        "ad_grad": ad_grad.tolist(),
+        "jvp_grad": jvp_grad.tolist(),
+        "cl_fd": cl_fd.tolist(),
+        "fresh_fd": fresh_fd.tolist(),
+        "ad_probe_jac": ad_probe_jac,
         "t_fwd_med": t_fwd_med,
         "t_grad_med": t_grad_med,
         "t_combined": t_fwd_med + t_grad_med,
-    }))
+    })
 
 
 if __name__ == "__main__":

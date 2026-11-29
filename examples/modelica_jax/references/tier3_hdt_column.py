@@ -18,18 +18,35 @@ STAGE_IDX = jnp.arange(N, dtype=jnp.float64)
 V_FLOOD = 2.15
 
 
+LN10 = 2.302585092994046
+MMHG_TO_BAR = 1.01325 / 760.0
+
+
+def _psat_bar_and_deriv(t: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Primary-source liquid vapor pressures (bar) & dP/dT for n-H2, HD, T2 (T in K)."""
+    inv_h2 = 1.0 / (t + 7.726)
+    p1 = jnp.power(10.0, 3.54314 - 99.395 * inv_h2)
+    dp1 = p1 * LN10 * (99.395 * inv_h2 * inv_h2)
+
+    inv_t = 1.0 / t
+    inv_t2 = inv_t * inv_t
+    p2 = MMHG_TO_BAR * jnp.power(10.0, 5.04964 - 55.2495 * inv_t + 0.01479 * t)
+    dp2 = p2 * LN10 * (55.2495 * inv_t2 + 0.01479)
+
+    dt25 = t - 25.0
+    p3 = MMHG_TO_BAR * jnp.power(10.0, 6.0334 - 78.925 * inv_t + 2.0e-4 * dt25 * dt25)
+    dp3 = p3 * LN10 * (78.925 * inv_t2 + 4.0e-4 * dt25)
+    return p1, p2, p3, dp1, dp2, dp3
+
+
 @jax.custom_jvp
 def solve_bubble_temp(x_h2: jax.Array, x_hd: jax.Array, p_stage: jax.Array) -> jax.Array:
     x_t2 = 1.0 - x_h2 - x_hd
-    t = jnp.full_like(p_stage, 11.5)
+    t = jnp.full_like(p_stage, 22.0)
     for _ in range(9):
-        inv = 1.0 / (t + 1.8)
-        inv2 = inv * inv
-        p1 = jnp.exp(9.45 - 106.0 * inv)
-        p2 = jnp.exp(9.62 - 129.0 * inv)
-        p3 = jnp.exp(9.85 - 156.0 * inv)
+        p1, p2, p3, dp1, dp2, dp3 = _psat_bar_and_deriv(t)
         f = x_h2 * p1 + x_hd * p2 + x_t2 * p3 - p_stage
-        df = (x_h2 * p1 * 106.0 + x_hd * p2 * 129.0 + x_t2 * p3 * 156.0) * inv2
+        df = x_h2 * dp1 + x_hd * dp2 + x_t2 * dp3
         t = t - f / df
     return t
 
@@ -40,12 +57,8 @@ def _bubble_jvp(primals, tangents):
     dx_h2, dx_hd, dp_stage = tangents
     t = solve_bubble_temp(x_h2, x_hd, p_stage)
     x_t2 = 1.0 - x_h2 - x_hd
-    inv = 1.0 / (t + 1.8)
-    inv2 = inv * inv
-    p1 = jnp.exp(9.45 - 106.0 * inv)
-    p2 = jnp.exp(9.62 - 129.0 * inv)
-    p3 = jnp.exp(9.85 - 156.0 * inv)
-    df_dt = (x_h2 * p1 * 106.0 + x_hd * p2 * 129.0 + x_t2 * p3 * 156.0) * inv2
+    p1, p2, p3, dp1, dp2, dp3 = _psat_bar_and_deriv(t)
+    df_dt = x_h2 * dp1 + x_hd * dp2 + x_t2 * dp3
     dt = (dp_stage - (p1 - p3) * dx_h2 - (p2 - p3) * dx_hd) / df_dt
     return t, dt
 
@@ -64,9 +77,7 @@ def _rhs_single(t: jax.Array, y: jax.Array, p: jax.Array) -> jax.Array:
 
     p_stage = p_top + STAGE_IDX * dp_tray
     t_stage = solve_bubble_temp(x_h2, x_hd, p_stage)
-    inv = 1.0 / (t_stage + 1.8)
-    psat_h2 = jnp.exp(9.45 - 106.0 * inv)
-    psat_hd = jnp.exp(9.62 - 129.0 * inv)
+    psat_h2, psat_hd, _, _, _, _ = _psat_bar_and_deriv(t_stage)
 
     yh2 = (1.0 - eta) * x_h2 + eta * x_h2 * psat_h2 / p_stage
     yhd = (1.0 - eta) * x_hd + eta * x_hd * psat_hd / p_stage

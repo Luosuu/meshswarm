@@ -1,4 +1,4 @@
-"""Compare first-order differentiable control (SHAC / Short-Horizon Analytic Gradient)
+"""Compare first-order full-horizon differentiable control (Differentiable BPTT / Analytic Policy Gradient)
 against model-free PPO over 1,000,000+ GPU plant episodes on the Swarm-generated
 ORNL TRANSFORM PbLi/FLiBe HX + Tritium Permeator operator.
 """
@@ -48,7 +48,7 @@ def evaluate_constant_open_loop(eval_scen: Scenario) -> dict[str, float]:
     }
 
 
-def train_shac_analytic(
+def train_bptt_analytic(
     eval_scen: Scenario,
     *,
     n_updates: int = 200,
@@ -57,7 +57,8 @@ def train_shac_analytic(
     lr: float = 5.0e-3,
     seed: int = 101,
 ) -> tuple[dict[str, jax.Array], dict[str, Any]]:
-    """Differentiable Physics Policy Optimization (exact analytic policy gradient through plant rollouts)."""
+    """Full-Horizon Differentiable BPTT (exact analytic policy gradient through plant rollouts;
+    optional `window < HORIZON` detaches gradients at window boundaries without a learned value critic)."""
     key = jax.random.PRNGKey(seed)
     key, init_k = jax.random.split(key)
     params = init_policy_params(init_k)
@@ -70,7 +71,7 @@ def train_shac_analytic(
 
         def body(carry, step_idx):
             y, prev_u = carry
-            # SHAC-style short-horizon gradient detachment at window boundaries keeps Jacobians well-conditioned
+            # Optional truncated-BPTT detachment when window < HORIZON (default window=30 == HORIZON is full BPTT)
             y_in = jnp.where((step_idx > 0) & (step_idx % window == 0), jax.lax.stop_gradient(y), y)
             t_sec = step_idx * DT_CTRL
             obs = build_obs(y_in, t_sec, scen_one, prev_u)
@@ -116,7 +117,7 @@ def train_shac_analytic(
     total_s = time.perf_counter() - t0
     ec, ermse, et1, edrift = rollout_batch(params, eval_scen)
     return params, {
-        "method": "SHAC / Windowed Differentiable Physics Policy",
+        "method": "Full-Horizon Differentiable BPTT (Analytic Policy Gradient)",
         "updates": n_updates,
         "total_episodes": n_updates * batch_envs,
         "train_seconds": round(total_s, 3),
@@ -128,6 +129,10 @@ def train_shac_analytic(
         "param_count": count_params(params),
         "curve": history,
     }
+
+
+# Deprecated backward-compatibility alias (this implementation is full-horizon BPTT, not critic-bootstrapped SHAC)
+train_shac_analytic = train_bptt_analytic
 
 
 def _init_ppo_params(key: jax.Array, hidden: int = 32) -> dict[str, jax.Array]:

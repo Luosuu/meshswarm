@@ -1,15 +1,19 @@
 """End-to-end differentiable Core-Blanket-FuelCycle Co-Design showcase.
 
-Couples three differentiable JAX physics models in one `jax.value_and_grad` graph:
+Couples three differentiable JAX physics models in one shared-parameter `jax.value_and_grad`
+objective graph (core neutron heating drives the PbLi blanket HX supply temperature and fueling
+rate shifts the distillation feed composition; subsystem tritium streams are not yet closed as
+coupled mass-balance boundary conditions):
   1. 1D radial burning-plasma D-T transport model (`TORAX`-style 12-zone diffusive energy +
-     density PDE with Bosch-Hale D-T reactivity, alpha self-heating, and bremsstrahlung loss);
+     density PDE with Bosch-Hale 1992 Table IV D-T reactivity, alpha self-heating, and
+     bremsstrahlung loss);
   2. Phase 3 Swarm-generated ORNL `TRANSFORM` counter-current PbLi/FLiBe blanket heat exchanger
      & Arrhenius/Sieverts tritium permeator (`tier2_transform_hx/gen-2/run-1/solver_jax.py`);
   3. Phase 3 Swarm-generated 16-stage cryogenic H2/HD/T2 isotope distillation MESH column
      (`tier3_hdt_column/gen-2/control/solver_jax.py`).
 
 Jointly optimizes 6 cross-plant operating & design variables to maximize net electric power
-output subject to PbLi structural temperature limits, plasma beta/density limits, and >= 99.96%
+output subject to PbLi structural temperature limits, plasma beta/density limits, and >= 99.97%
 bottom T2 isotope purity.
 """
 
@@ -57,13 +61,19 @@ ZONE_VOLS = V_PLASMA * 2.0 * RHO_CENTERS * DRHO  # sum(ZONE_VOLS) == V_PLASMA
 
 
 def bosch_hale_sigmav(ti_keV: jax.Array) -> jax.Array:
-    """Exact Bosch-Hale (1992) Table IV D(t,n)alpha reactivity <sigma*v> in m^3/s (T in [0.5, 50] keV)."""
+    """Exact Bosch-Hale (1992) Table IV D(t,n)alpha reactivity <sigma*v> in m^3/s (T in [0.5, 50] keV).
+
+    Source: H.-S. Bosch and G. M. Hale, Nuclear Fusion 32 (1992) 611, Table IV (D(t,n)alpha):
+      B_G = 34.3827 keV^(1/2), m_r c^2 = 1124656 keV, C1 = 1.17302e-9 cm^3/s (= 1.17302e-15 m^3/s),
+      theta = T / (1 - T*(C2 + T*(C4 + T*C6)) / (1 + T*(C3 + T*(C5 + T*C7)))),
+      xi = (B_G^2 / (4 * theta))^(1/3) = 6.6610 / cbrt(theta).
+    """
     t_safe = jnp.clip(ti_keV, 0.5, 50.0)
     num = t_safe * (1.51361e-2 + t_safe * (4.60643e-3 + t_safe * (-1.06750e-4)))
     den = 1.0 + t_safe * (7.51886e-2 + t_safe * (1.35000e-2 + t_safe * 1.36600e-5))
     theta = t_safe / jnp.maximum(1.0 - num / den, 0.05)
-    xi = (6.6610 / jnp.cbrt(theta)) ** 2
-    return 1.17302e-15 * (theta * jnp.sqrt(xi / (938272.0 * t_safe ** 3))) * jnp.exp(-3.0 * jnp.sqrt(xi))
+    xi = 6.6610 / jnp.cbrt(theta)
+    return 1.17302e-15 * theta * jnp.sqrt(xi / (1124656.0 * t_safe ** 3)) * jnp.exp(-3.0 * xi)
 
 
 def simulate_core_1d(s_fuel_1e20: jax.Array, p_aux_MW: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
@@ -207,9 +217,9 @@ def coupled_plant_evaluate(theta: jax.Array) -> dict[str, jax.Array]:
     }
 
 
-def run_codesign_benchmark(n_grad_steps: int = 60, n_gf_evals: int = 60) -> dict[str, Any]:
-    """Compare coupled end-to-end exact-gradient L-BFGS co-design against gradient-free Nelder-Mead."""
-    z0 = jnp.zeros(6, dtype=jnp.float64)  # Midpoint nominal initial design (violates t_in_pbli = 1047 K > 965 K!)
+def run_codesign_benchmark(n_grad_steps: int = 60, n_gf_evals: int = 300) -> dict[str, Any]:
+    """Compare exact-gradient L-BFGS-B co-design against FD L-BFGS-B and bounded Powell baselines."""
+    z0 = jnp.zeros(6, dtype=jnp.float64)  # Midpoint nominal initial design in normalized sigmoid coordinates
 
     loss_of_z = lambda z: coupled_plant_evaluate(decode_design(z))["loss"]
     eval_jit = jax.jit(lambda z: coupled_plant_evaluate(decode_design(z)))
@@ -252,29 +262,55 @@ def run_codesign_benchmark(n_grad_steps: int = 60, n_gf_evals: int = 60) -> dict
     floor = max(float(np.max(np.abs(fd_np))) * 1.0e-4, 1.0e-6)
     coupled_grad_rel_err = float(np.max(np.abs(ad_np - fd_np) / np.maximum(np.abs(fd_np), floor)))
 
-    # 2. Gradient-free Nelder-Mead from the same nominal starting point with equal evaluation budget
-    t_gf = time.perf_counter()
-    nm_res = scipy_minimize(
-        lambda zv: float(loss_jit(jnp.asarray(zv, dtype=jnp.float64))),
+    # 2. Finite-difference L-BFGS-B baseline (same bounds & normalized z-coordinates, no AD)
+    def scipy_loss(zv: np.ndarray) -> float:
+        return float(loss_jit(jnp.asarray(zv, dtype=jnp.float64)))
+
+    t_fd = time.perf_counter()
+    fd_res = scipy_minimize(
+        scipy_loss,
         np.zeros(6, dtype=np.float64),
-        method="Nelder-Mead",
+        method="L-BFGS-B",
+        jac=False,
+        bounds=[(-4.0, 4.0)] * 6,
+        options={"maxfun": n_gf_evals, "ftol": 1e-12, "gtol": 1e-8},
+    )
+    fd_s = time.perf_counter() - t_fd
+    fd_metrics = {k: float(v) for k, v in eval_jit(jnp.asarray(fd_res.x, dtype=jnp.float64)).items()}
+
+    # 3. Derivative-free bounded Powell baseline (properly scaled in normalized z-space)
+    t_gf = time.perf_counter()
+    powell_res = scipy_minimize(
+        scipy_loss,
+        np.zeros(6, dtype=np.float64),
+        method="Powell",
+        bounds=[(-4.0, 4.0)] * 6,
         options={"maxfev": n_gf_evals},
     )
     gf_s = time.perf_counter() - t_gf
-    gf_metrics = {k: float(v) for k, v in eval_jit(jnp.asarray(nm_res.x, dtype=jnp.float64)).items()}
+    gf_metrics = {k: float(v) for k, v in eval_jit(jnp.asarray(powell_res.x, dtype=jnp.float64)).items()}
 
     return {
+        "coupling_note": "Shared-parameter objective graph (core neutron heating -> PbLi HX inlet & fueling -> column feed composition)",
         "design_variables": ["S_fuel_1e20", "P_aux_MW", "m_flow_pbli_kg_s", "m_flow_flibe_kg_s", "V_boil_mol_s", "d_rec_frac"],
         "nominal_midpoint": {k: round(float(v), 5) for k, v in init_metrics.items()},
         "gradient_codesign": {
+            "method": "L-BFGS-B (exact reverse-mode AD)",
             "evals": int(lbfgs_res.nfev),
             "wall_seconds": round(grad_s, 4),
             "coupled_3solver_grad_fd_rel_err": coupled_grad_rel_err,
             "optimal_setpoints": [round(float(x), 4) for x in theta_opt],
             "metrics": {k: round(v, 5) for k, v in grad_metrics.items()},
         },
+        "fd_lbfgs_baseline": {
+            "method": "L-BFGS-B (finite-difference gradient)",
+            "evals": int(fd_res.nfev),
+            "wall_seconds": round(fd_s, 4),
+            "metrics": {k: round(v, 5) for k, v in fd_metrics.items()},
+        },
         "gradient_free_baseline": {
-            "evals": int(nm_res.nfev),
+            "method": "Bounded Powell (normalized z-space)",
+            "evals": int(powell_res.nfev),
             "wall_seconds": round(gf_s, 4),
             "metrics": {k: round(v, 5) for k, v in gf_metrics.items()},
         },

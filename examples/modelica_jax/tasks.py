@@ -139,8 +139,9 @@ TASKS: dict[str, BenchmarkTask] = {
         title="a 16-stage cryogenic H2/HD/T2 isotope distillation MESH DAE column",
         about=(
             "The Modelica model `CryoHDTColumn16.mo` models a 16-stage closed-recycle cryogenic hydrogen "
-            "isotope distillation column (`32` differential mole-fraction states + `16` implicit Antoine "
-            "bubble-point algebraic equations + hydraulic flooding efficiency drop above `V_flood = 2.15 mol/s`). "
+            "isotope distillation column (`32` differential mole-fraction states + `16` implicit liquid "
+            "bubble-point algebraic equations using NIST/NBS/Grilly vapor-pressure correlations for "
+            "n-H2, HD, and T2 + hydraulic flooding efficiency drop above `V_flood = 2.15 mol/s`). "
             "All three total column species inventories (H2, HD, T2) are strictly conserved."
         ),
         model_file="CryoHDTColumn16.mo",
@@ -236,9 +237,9 @@ Example parameter sets `p`: `{t.dev_cases}`
 
 How it is graded (strict multiplicative zero-multiplier gates on unseen parameter sets):
   1. Compilation & finiteness: runs on GPU in float64 with no NaN/Inf and no external subprocess/omc/stop_gradient calls.
-  2. Trajectory parity: matches OpenModelica DASSL (`tolerance=1e-10`) on held-out parameter sets (including regime transitions) to relative error <= {t.traj_rtol:g}.
+  2. Trajectory parity: matches OpenModelica DASSL (`tolerance=1e-10`) on held-out parameter sets (including regime transitions, and full multi-point L2/Linf trajectory checks when `forward_trajectory` is provided) to relative error <= {t.traj_rtol:g}.
   3. Exact conservation: closed-loop molar inventory drift across 1,000 trajectories must be < 1e-11.
-  4. Exact reverse-mode sensitivities: `jax.grad` through `differentiable_closure` must match `jax.jvp` to < 1e-10, closure central finite differences to < 5e-5, AND fresh macro finite differences to < 1.5e-2.
+  4. Exact reverse-mode sensitivities: `jax.grad` through `differentiable_closure` must match `jax.jvp` to < 1e-10, closure central finite differences to < 5e-5, fresh macro finite differences to < 1.5e-2, AND direct OpenModelica central finite-difference sensitivities on probe cases to < 2.5e-2.
   5. Speedup / wall-time ladder: once all four gates pass, score (0 to 10) is the share of wall-time rungs ({rungs}) beaten by `(median of 5 runs of 1,000-trajectory forward_ensemble) + (64-trajectory jax.grad pass)`.
 
 {omc_hint}"""

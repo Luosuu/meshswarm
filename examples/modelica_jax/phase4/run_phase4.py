@@ -1,5 +1,5 @@
 """Run all three Phase 4 benchmarks on GPU and write `phase4_metrics.json`:
-  1. Closed-loop control under plasma ramps + pump trips: SHAC (102K episodes) vs PPO (1.024M episodes);
+  1. Closed-loop control under plasma ramps + pump trips: Full-Horizon Differentiable BPTT (51.2K episodes) vs PPO (1.024M episodes);
   2. Ultra-compact 483-parameter real-time CPU MLP distillation (< 1 ms p99.9 latency);
   3. End-to-end coupled Core + Swarm TRANSFORM HX + Swarm 16-Stage HDT Distillation Co-Design.
 """
@@ -24,7 +24,7 @@ jax.config.update("jax_enable_x64", True)
 from codesign import run_codesign_benchmark  # noqa: E402
 from distill_mlp import distill_compact_realtime_mlp  # noqa: E402
 from plant_env import sample_scenarios  # noqa: E402
-from rl_benchmark import evaluate_constant_open_loop, train_ppo_1m_episodes, train_shac_analytic  # noqa: E402
+from rl_benchmark import evaluate_constant_open_loop, train_bptt_analytic, train_ppo_1m_episodes  # noqa: E402
 
 
 def main() -> int:
@@ -32,8 +32,8 @@ def main() -> int:
     ap.add_argument("--out", default=None, help="optional path to save JSON metrics")
     ap.add_argument("--ppo-updates", type=int, default=500)
     ap.add_argument("--ppo-batch", type=int, default=2048)
-    ap.add_argument("--shac-updates", type=int, default=200)
-    ap.add_argument("--shac-batch", type=int, default=256)
+    ap.add_argument("--bptt-updates", "--shac-updates", dest="bptt_updates", type=int, default=200)
+    ap.add_argument("--bptt-batch", "--shac-batch", dest="bptt_batch", type=int, default=256)
     a = ap.parse_args()
 
     devs = jax.devices()
@@ -46,16 +46,16 @@ def main() -> int:
     open_loop = evaluate_constant_open_loop(eval_scen)
     print("Open-loop:", json.dumps(open_loop, indent=2), flush=True)
 
-    print(f"\n--- [2/4] Training Differentiable SHAC ({a.shac_updates * a.shac_batch:,} episodes) vs Model-Free PPO ({a.ppo_updates * a.ppo_batch:,} episodes) ---", flush=True)
-    _, shac_res = train_shac_analytic(eval_scen, n_updates=a.shac_updates, batch_envs=a.shac_batch)
-    print("SHAC:", json.dumps(shac_res, indent=2), flush=True)
+    print(f"\n--- [2/4] Training Full-Horizon Differentiable BPTT ({a.bptt_updates * a.bptt_batch:,} episodes) vs Model-Free PPO ({a.ppo_updates * a.ppo_batch:,} episodes) ---", flush=True)
+    _, bptt_res = train_bptt_analytic(eval_scen, n_updates=a.bptt_updates, batch_envs=a.bptt_batch)
+    print("BPTT:", json.dumps(bptt_res, indent=2), flush=True)
 
     _, ppo_res = train_ppo_1m_episodes(eval_scen, n_updates=a.ppo_updates, batch_envs=a.ppo_batch)
     print("PPO:", json.dumps(ppo_res, indent=2), flush=True)
 
-    assert shac_res["final_mean_cost"] < 5.0 and shac_res["final_mean_cost"] < 0.02 * open_loop["mean_cost"]
+    assert bptt_res["final_mean_cost"] < 5.0 and bptt_res["final_mean_cost"] < 0.02 * open_loop["mean_cost"]
     assert ppo_res["final_mean_cost"] < 5.0 and ppo_res["final_mean_cost"] < 0.02 * open_loop["mean_cost"]
-    assert shac_res["max_tritium_drift"] < 1.0e-12
+    assert bptt_res["max_tritium_drift"] < 1.0e-12
     assert ppo_res["max_tritium_drift"] < 1.0e-12
 
     print("\n--- [3/4] Distilling 483-Param Real-Time CPU MLP (< 1 ms MILF-BENCH Gate) ---", flush=True)
@@ -79,7 +79,7 @@ def main() -> int:
             "eval_scenarios": 1024,
             "horizon_seconds": 30,
             "open_loop": open_loop,
-            "shac_differentiable": shac_res,
+            "bptt_differentiable": bptt_res,
             "ppo_model_free": ppo_res,
         },
         "realtime_mlp_distillation": distill_res,

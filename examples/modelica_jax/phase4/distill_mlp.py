@@ -1,4 +1,4 @@
-"""Distill differentiable MPC / SHAC into an ultra-compact (<1,000-parameter) real-time
+"""Distill differentiable MPC / Full-Horizon BPTT into an ultra-compact (<1,000-parameter) real-time
 CPU MLP controller and benchmark deterministic single-sample inference latency (< 1 ms).
 """
 
