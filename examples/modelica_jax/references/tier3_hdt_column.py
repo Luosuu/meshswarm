@@ -122,11 +122,40 @@ def _integrate_single(y0: jax.Array, p: jax.Array) -> jax.Array:
     return _obs_single(y_end, p)
 
 
+def _integrate_traj_single(y0: jax.Array, p: jax.Array, t_eval: jax.Array) -> jax.Array:
+    def body(y, step_idx):
+        t = step_idx * DT
+        k1 = _rhs_single(t, y, p)
+        k2 = _rhs_single(t + 0.5 * DT, y + 0.5 * DT * k1, p)
+        k3 = _rhs_single(t + 0.5 * DT, y + 0.5 * DT * k2, p)
+        k4 = _rhs_single(t + DT, y + DT * k3, p)
+        y_next = y + (DT / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        return y_next, y_next
+
+    _, ys_steps = jax.lax.scan(body, y0, jnp.arange(N_STEPS, dtype=jnp.float64))
+    ys_all = jnp.concatenate([y0[None, :], ys_steps], axis=0)  # (N_STEPS + 1, 32)
+    f_idx = jnp.clip(t_eval / DT, 0.0, float(N_STEPS))
+    i0 = jnp.floor(f_idx).astype(jnp.int32)
+    i1 = jnp.minimum(i0 + 1, N_STEPS)
+    alpha = (f_idx - i0)[:, None]
+    y_interp = ys_all[i0] * (1.0 - alpha) + ys_all[i1] * alpha
+    return jax.vmap(lambda yk: _obs_single(yk, p))(y_interp)
+
+
 _SOLVE_BATCH_JIT = jax.jit(jax.vmap(_integrate_single, in_axes=(0, 0)))
+_TRAJ_BATCH_JIT = jax.jit(jax.vmap(_integrate_traj_single, in_axes=(0, 0, None)))
 
 
 def forward_ensemble(y0_batch: np.ndarray, p_batch: np.ndarray) -> jax.Array:
     return _SOLVE_BATCH_JIT(jnp.asarray(y0_batch, dtype=jnp.float64), jnp.asarray(p_batch, dtype=jnp.float64))
+
+
+def forward_trajectory(y0_batch: np.ndarray, p_batch: np.ndarray, t_eval: np.ndarray) -> jax.Array:
+    return _TRAJ_BATCH_JIT(
+        jnp.asarray(y0_batch, dtype=jnp.float64),
+        jnp.asarray(p_batch, dtype=jnp.float64),
+        jnp.asarray(t_eval, dtype=jnp.float64),
+    )
 
 
 def differentiable_closure(y0_batch: np.ndarray, p_ref_batch: np.ndarray):
