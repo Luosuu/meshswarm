@@ -134,6 +134,7 @@ class TestModelicaJaxTasks(unittest.TestCase):
         src = (MJAX / "phase4" / "codesign.py").read_text(encoding="utf-8")
         self.assertNotIn("938272.0", src, "Proton mass bug must not appear in Bosch-Hale reactivity")
         self.assertIn("1124656.0", src, "Bosch-Hale D-T reduced mass mc^2 = 1124656 keV required")
+        self.assertIn('references" / "tier3_hdt_column.py"', src, "codesign.py must use NIST-verified Tier 3 solver")
 
         tree = ast.parse(src)
         fn_node = next(

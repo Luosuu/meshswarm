@@ -13,8 +13,8 @@
       "method": "Full-Horizon Differentiable BPTT (Analytic Policy Gradient)",
       "updates": 200,
       "total_episodes": 51200,
-      "train_seconds": 5.116,
-      "episodes_per_sec": 10008.7,
+      "train_seconds": 5.113,
+      "episodes_per_sec": 10014.1,
       "final_mean_cost": 2.0488,
       "final_rmse_t2_K": 1.3707,
       "final_max_t1_K": 916.979,
@@ -24,35 +24,35 @@
         {
           "update": 1,
           "episodes": 256,
-          "elapsed_s": 0.045,
+          "elapsed_s": 0.044,
           "eval_cost": 169.5889,
           "eval_rmse_t2_K": 11.5566
         },
         {
           "update": 25,
           "episodes": 6400,
-          "elapsed_s": 0.671,
+          "elapsed_s": 0.676,
           "eval_cost": 6.7665,
           "eval_rmse_t2_K": 2.2384
         },
         {
           "update": 50,
           "episodes": 12800,
-          "elapsed_s": 1.31,
+          "elapsed_s": 1.314,
           "eval_cost": 3.2687,
           "eval_rmse_t2_K": 1.5845
         },
         {
           "update": 100,
           "episodes": 25600,
-          "elapsed_s": 2.581,
+          "elapsed_s": 2.583,
           "eval_cost": 2.383,
           "eval_rmse_t2_K": 1.4684
         },
         {
           "update": 200,
           "episodes": 51200,
-          "elapsed_s": 5.115,
+          "elapsed_s": 5.112,
           "eval_cost": 2.0488,
           "eval_rmse_t2_K": 1.3707
         }
@@ -62,12 +62,12 @@
       "method": "Model-Free PPO (Black-Box Rollouts + GAE)",
       "updates": 500,
       "total_episodes": 1024000,
-      "train_seconds": 6.725,
-      "episodes_per_sec": 152262.7,
+      "train_seconds": 6.708,
+      "episodes_per_sec": 152660.1,
       "final_mean_cost": 1.9893,
       "final_rmse_t2_K": 1.3377,
       "final_max_t1_K": 917.156,
-      "max_tritium_drift": 1.4802973661668753e-15,
+      "max_tritium_drift": 1.7763568394002505e-15,
       "curve": [
         {
           "update": 1,
@@ -79,28 +79,28 @@
         {
           "update": 50,
           "episodes": 102400,
-          "elapsed_s": 0.71,
+          "elapsed_s": 0.713,
           "eval_cost": 2.3492,
           "eval_rmse_t2_K": 1.4177
         },
         {
           "update": 150,
           "episodes": 307200,
-          "elapsed_s": 2.049,
+          "elapsed_s": 2.048,
           "eval_cost": 2.0494,
           "eval_rmse_t2_K": 1.3423
         },
         {
           "update": 300,
           "episodes": 614400,
-          "elapsed_s": 4.055,
+          "elapsed_s": 4.046,
           "eval_cost": 2.0336,
           "eval_rmse_t2_K": 1.3341
         },
         {
           "update": 500,
           "episodes": 1024000,
-          "elapsed_s": 6.725,
+          "elapsed_s": 6.707,
           "eval_cost": 1.9893,
           "eval_rmse_t2_K": 1.3377
         }
@@ -113,17 +113,17 @@
     "param_limit": 10000,
     "mpc_teacher_mean_cost": 3.8802,
     "bc_final_mse": 0.0003514619319779766,
-    "distill_total_seconds": 15.761,
+    "distill_total_seconds": 16.153,
     "eval_mean_cost": 2.6877,
     "eval_rmse_t2_K": 1.5053,
     "eval_max_t1_K": 916.844,
     "max_tritium_drift": 1.4802973661668753e-15,
     "jax_vs_numpy_max_diff": 2.220446049250313e-16,
     "cpu_latency_us": {
-      "mean": 11.5,
-      "p50": 11.44,
-      "p99": 15.18,
-      "p99_9": 18.13,
+      "mean": 11.7,
+      "p50": 11.62,
+      "p99": 15.34,
+      "p99_9": 17.43,
       "target_max_us": 1000.0
     }
   },
@@ -148,73 +148,73 @@
       "t2_out_K": 904.64659,
       "t_core_keV": 28.72035,
       "t_in_pbli_K": 962.58427,
-      "x_h2_top": 0.95412,
-      "x_t2_bot": 0.99978
+      "x_h2_top": 0.71285,
+      "x_t2_bot": 0.98569
     },
     "gradient_codesign": {
       "method": "L-BFGS-B (exact reverse-mode AD)",
-      "evals": 106,
-      "wall_seconds": 24.5308,
+      "evals": 93,
+      "wall_seconds": 26.858,
       "coupled_3solver_grad_fd_rel_err": 2.6674683223084907e-08,
       "optimal_setpoints": [
         0.4487,
         12.9533,
         123.5611,
         17.7842,
-        1.4662,
-        0.145
+        1.9084,
+        0.1014
       ],
       "metrics": {
-        "loss": -171.70717,
-        "n_avg_1e20": 1.05288,
+        "loss": -161.78615,
+        "n_avg_1e20": 1.05287,
         "n_getter_mol": 1.33262,
-        "p_fus_MW": 965.51643,
-        "p_net_elec_MW": 172.65687,
-        "q_plasma": 74.53844,
-        "t1_out_K": 890.60341,
-        "t2_out_K": 899.74641,
-        "t_core_keV": 26.84568,
-        "t_in_pbli_K": 964.69764,
-        "x_h2_top": 0.95976,
-        "x_t2_bot": 0.99973
+        "p_fus_MW": 965.47675,
+        "p_net_elec_MW": 162.94748,
+        "q_plasma": 74.53537,
+        "t1_out_K": 890.60246,
+        "t2_out_K": 899.74515,
+        "t_core_keV": 26.84518,
+        "t_in_pbli_K": 964.69436,
+        "x_h2_top": 0.73727,
+        "x_t2_bot": 0.9849
       }
     },
     "fd_lbfgs_baseline": {
       "method": "L-BFGS-B (finite-difference gradient)",
-      "evals": 301,
-      "wall_seconds": 12.7168,
+      "evals": 308,
+      "wall_seconds": 19.6023,
       "metrics": {
-        "loss": -135.04056,
-        "n_avg_1e20": 0.95733,
-        "n_getter_mol": 1.32485,
-        "p_fus_MW": 792.4793,
-        "p_net_elec_MW": 135.95508,
-        "q_plasma": 42.817,
-        "t1_out_K": 887.42656,
-        "t2_out_K": 902.90596,
-        "t_core_keV": 26.65721,
-        "t_in_pbli_K": 964.68585,
-        "x_h2_top": 0.9574,
-        "x_t2_bot": 0.99976
+        "loss": -148.12218,
+        "n_avg_1e20": 1.03114,
+        "n_getter_mol": 1.32986,
+        "p_fus_MW": 861.37428,
+        "p_net_elec_MW": 149.74696,
+        "q_plasma": 63.73707,
+        "t1_out_K": 889.63267,
+        "t2_out_K": 903.80408,
+        "t_core_keV": 25.75211,
+        "t_in_pbli_K": 964.86769,
+        "x_h2_top": 0.7214,
+        "x_t2_bot": 0.98507
       }
     },
     "gradient_free_baseline": {
       "method": "Bounded Powell (normalized z-space)",
       "evals": 300,
-      "wall_seconds": 12.668,
+      "wall_seconds": 19.0726,
       "metrics": {
-        "loss": -93.37902,
-        "n_avg_1e20": 0.8512,
-        "n_getter_mol": 1.31268,
-        "p_fus_MW": 606.04713,
-        "p_net_elec_MW": 93.62815,
-        "q_plasma": 22.71492,
-        "t1_out_K": 880.83522,
-        "t2_out_K": 899.67342,
-        "t_core_keV": 26.14963,
-        "t_in_pbli_K": 964.29095,
-        "x_h2_top": 0.95888,
-        "x_t2_bot": 0.99977
+        "loss": -79.92368,
+        "n_avg_1e20": 0.8387,
+        "n_getter_mol": 1.31346,
+        "p_fus_MW": 629.80022,
+        "p_net_elec_MW": 81.74803,
+        "q_plasma": 20.29375,
+        "t1_out_K": 881.46951,
+        "t2_out_K": 899.64838,
+        "t_core_keV": 27.25989,
+        "t_in_pbli_K": 964.57971,
+        "x_h2_top": 0.74084,
+        "x_t2_bot": 0.98476
       }
     }
   }

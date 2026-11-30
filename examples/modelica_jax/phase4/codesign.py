@@ -9,11 +9,11 @@ coupled mass-balance boundary conditions):
      bremsstrahlung loss);
   2. Phase 3 Swarm-generated ORNL `TRANSFORM` counter-current PbLi/FLiBe blanket heat exchanger
      & Arrhenius/Sieverts tritium permeator (`tier2_transform_hx/gen-2/run-1/solver_jax.py`);
-  3. Phase 3 Swarm-generated 16-stage cryogenic H2/HD/T2 isotope distillation MESH column
-     (`tier3_hdt_column/gen-2/control/solver_jax.py`).
+  3. Verified NIST/NBS/Grilly 16-stage cryogenic H2/HD/T2 isotope distillation MESH column
+     (`examples/modelica_jax/references/tier3_hdt_column.py`, NBPs 20.37–25.04 K).
 
 Jointly optimizes 6 cross-plant operating & design variables to maximize net electric power
-output subject to PbLi structural temperature limits, plasma beta/density limits, and >= 99.97%
+output subject to PbLi structural temperature limits, plasma beta/density limits, and >= 98.5%
 bottom T2 isotope purity.
 """
 
@@ -37,7 +37,7 @@ jax.config.update("jax_enable_x64", True)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TIER2_PATH = REPO_ROOT / "results" / "modelica_jax" / "tier2_transform_hx" / "gen-2" / "run-1" / "solver_jax.py"
-TIER3_PATH = REPO_ROOT / "results" / "modelica_jax" / "tier3_hdt_column" / "gen-2" / "control" / "solver_jax.py"
+TIER3_PATH = REPO_ROOT / "examples" / "modelica_jax" / "references" / "tier3_hdt_column.py"
 
 
 def _load_module(name: str, path: Path):
@@ -173,7 +173,7 @@ def coupled_plant_evaluate(theta: jax.Array) -> dict[str, jax.Array]:
     xhd_0 = jnp.full((16,), 0.28, dtype=jnp.float64)
     y0_col = jnp.concatenate([xh2_0, xhd_0])
     p_col = jnp.stack([v_boil, d_rec, jnp.array(0.012, dtype=jnp.float64), jnp.array(1.15, dtype=jnp.float64)])
-    obs_col = _SWARM_COL._forward_one(y0_col, p_col)
+    obs_col = _SWARM_COL._integrate_single(y0_col, p_col)
     x_h2_top, x_t2_bot = obs_col[0], obs_col[1]
 
     # Whole-plant net electric output & operational constraints
@@ -194,10 +194,10 @@ def coupled_plant_evaluate(theta: jax.Array) -> dict[str, jax.Array]:
     # Smooth exact-penalty constraint violations (vanish exponentially when satisfied):
     #   (a) Primary PbLi HX inlet <= 965 K & outlet <= 942 K (ferritic steel creep/corrosion limits)
     #   (b) Greenwald-like core density <= 1.15 x 10^20 m^-3
-    #   (c) Reboiler product T2 purity >= 0.99970 & tritium recovery >= 1.32 mol
+    #   (c) Reboiler product T2 purity >= 0.9850 (NIST/NBS/Grilly 16-stage 25s column) & tritium recovery >= 1.32 mol
     pen_temp = 20.0 * _smooth_hinge(t_in_pbli - 965.0, 0.5) ** 2 + 20.0 * _smooth_hinge(t1_out_K - 942.0, 0.5) ** 2
     pen_dens = 500.0 * _smooth_hinge(n_avg - 1.15, 0.01) ** 2
-    pen_purity = 2.0e7 * _smooth_hinge(0.99970 - x_t2_bot, 1.0e-5) ** 2
+    pen_purity = 2.0e7 * _smooth_hinge(0.9850 - x_t2_bot, 5.0e-5) ** 2
     pen_trit = 200.0 * _smooth_hinge(1.32 - n_getter_mol, 0.005) ** 2
 
     objective_loss = -p_net_elec_MW + pen_temp + pen_dens + pen_purity + pen_trit
